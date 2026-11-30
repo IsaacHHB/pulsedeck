@@ -3,12 +3,20 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { parseWav } = require('./wav-header.cjs');
 const EFFECT_IDS = new Set(require('./voice-presets.json').map(preset => preset.id));
+const MIC = require('./mic-presets.json');
+const MIC_PARAMS = MIC.stages.flatMap(stage => stage.params);
+const MIC_TOGGLES = MIC.stages.map(stage => stage.toggle).filter(Boolean);
+const MIC_PRESET_IDS = new Set(MIC.presets.map(preset => preset.id));
+const MIC_DEFAULTS = Object.freeze({
+  enabled: false, ...Object.fromEntries(MIC_TOGGLES.map(key => [key, false])), ...Object.fromEntries(MIC_PARAMS.map(param => [param.key, param.default]))
+});
 
 /** Version 1 was the unversioned library. Version 2 adds regions, organization, playback modes, queue, and projects. */
 const LIBRARY_SCHEMA = 2;
 const LIMITS = Object.freeze({
   clips: 120, captures: 40, clipBytes: 30 * 1024 * 1024, captureBytes: 64 * 1024 * 1024,
-  tags: 20, tagLength: 32, collections: 50, collectionName: 60, groups: 32, groupName: 40, queue: 100, projects: 100, maxFadeMs: 5000
+  tags: 20, tagLength: 32, collections: 50, collectionName: 60, groups: 32, groupName: 40, queue: 100, projects: 100, maxFadeMs: 5000,
+  micPresets: 24, micPresetName: 40
 });
 const EXTENSIONS = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.flac', '.webm']);
 const COLORS = ['lime', 'purple', 'blue', 'orange', 'pink'];
@@ -18,7 +26,8 @@ const DUCKING_DEFAULTS = Object.freeze({ enabled: false, threshold: -35, reducti
 const DEFAULTS = {
   micId: '', outputId: '', monitorId: '', micVolume: 100, boardVolume: 100, monitorVolume: 50, effect: 'clean', voicePitch: 0, effectMix: 100,
   monitorVoice: false, autoLevel: true, overlay: null, replaySeconds: 60, replayMic: false, replayAuto: false,
-  ducking: { ...DUCKING_DEFAULTS }, ttsVoice: '', ttsSpeed: 0, ttsVolume: 100
+  ducking: { ...DUCKING_DEFAULTS }, ttsVoice: '', ttsSpeed: 0, ttsVolume: 100,
+  micProcessing: { preset: 'off', values: { ...MIC_DEFAULTS } }, micPresets: [], autoReconnect: true, fadeSeconds: 2
 };
 const MAX_CAPTURES = LIMITS.captures;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -112,6 +121,37 @@ function normalizeDucking(value, base = DUCKING_DEFAULTS) {
     hold: Math.round(clamp(d.hold, 0, 1000, base.hold)),
     release: Math.round(clamp(d.release, 50, 2000, base.release))
   };
+}
+
+const hasKey = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+
+/** A complete set of microphone-processing values, each clamped to the limits in mic-presets.json. */
+function normalizeMicValues(value, base = MIC_DEFAULTS) {
+  const v = value && typeof value === 'object' ? value : {};
+  const out = { enabled: 'enabled' in v ? Boolean(v.enabled) : Boolean(base.enabled) };
+  for (const key of MIC_TOGGLES) out[key] = key in v ? Boolean(v[key]) : Boolean(base[key]);
+  for (const param of MIC_PARAMS) out[param.key] = hasKey(v, param.key) ? clamp(v[param.key], param.min, param.max, base[param.key]) : base[param.key];
+  return out;
+}
+
+/** Saved microphone presets: up to 24, each with a unique id, a name, and a full set of values. */
+function normalizeMicPresets(value) {
+  const seen = new Set(), presets = [];
+  for (const raw of Array.isArray(value) ? value : []) {
+    if (presets.length >= LIMITS.micPresets) break;
+    const name = text(raw?.name, LIMITS.micPresetName);
+    if (!isId(raw?.id) || seen.has(raw.id) || !name) continue;
+    seen.add(raw.id);
+    presets.push({ id: raw.id, name, values: normalizeMicValues(raw.values) });
+  }
+  return presets;
+}
+
+/** The live strip: its values, plus the preset they came from ('custom' once they have been changed). */
+function normalizeMicProcessing(value, presets, base) {
+  const v = value && typeof value === 'object' ? value : {};
+  const known = id => MIC_PRESET_IDS.has(id) || presets.some(preset => preset.id === id);
+  return { preset: known(v.preset) ? v.preset : 'custom', values: normalizeMicValues(v.values, base?.values || MIC_DEFAULTS) };
 }
 
 /** Renames over a target, retrying briefly when Windows reports a transient lock (an antivirus scanner or the indexer holding a just-written file). */
@@ -257,6 +297,13 @@ class Library {
     if (typeof patch.ttsVoice === 'string') this.state.settings.ttsVoice = patch.ttsVoice.slice(0, 256);
     if ('ttsSpeed' in patch) this.state.settings.ttsSpeed = Math.round(clamp(patch.ttsSpeed, -10, 10, 0));
     if ('ttsVolume' in patch) this.state.settings.ttsVolume = Math.round(clamp(patch.ttsVolume, 0, 150, 100));
+    // Saved presets first, so a strip that names a new preset is validated against the updated list.
+    if ('micPresets' in patch) this.state.settings.micPresets = normalizeMicPresets(patch.micPresets);
+    const micPresets = this.state.settings.micPresets || [];
+    if ('micProcessing' in patch) this.state.settings.micProcessing = normalizeMicProcessing(patch.micProcessing, micPresets, this.state.settings.micProcessing);
+    else if ('micPresets' in patch) this.state.settings.micProcessing = normalizeMicProcessing(this.state.settings.micProcessing, micPresets, this.state.settings.micProcessing);
+    if ('autoReconnect' in patch) this.state.settings.autoReconnect = Boolean(patch.autoReconnect);
+    if ('fadeSeconds' in patch) this.state.settings.fadeSeconds = clamp(patch.fadeSeconds, 0.5, 10, 2);
     if ('overlay' in patch) {
       const o = patch.overlay;
       this.state.settings.overlay = o && ['x', 'y', 'width', 'height'].every(k => Number.isFinite(Number(o[k])))
@@ -563,4 +610,4 @@ class Library {
     });
   }
 }
-module.exports = { Library, DEFAULTS, DUCKING_DEFAULTS, LIMITS, LIBRARY_SCHEMA, SchemaError, shortcut, SLOT_KEYS, validatePlayback, normalizeTags, isId, COLORS, replaceFile };
+module.exports = { Library, DEFAULTS, DUCKING_DEFAULTS, MIC_DEFAULTS, normalizeMicValues, LIMITS, LIBRARY_SCHEMA, SchemaError, shortcut, SLOT_KEYS, validatePlayback, normalizeTags, isId, COLORS, replaceFile };

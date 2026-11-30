@@ -58,7 +58,7 @@ export function createRecorderUI({ engine, getState, getDevices, previewDevice, 
         clearInterval(ticker);
         const { take, message } = event.detail;
         if (message && !take) showError(new Error(message));
-        $('recStatus').textContent = take ? `${message ? `${message} ` : ''}Take: ${formatTime(take.seconds)} · ${take.processed ? 'with voice effect' : 'dry microphone'}.` : '';
+        $('recStatus').textContent = take ? `${message ? `${message} ` : ''}Take: ${formatTime(take.seconds)} · ${take.processed ? 'with mic processing and voice effect' : 'dry microphone'}.` : '';
         sync();
     });
 
@@ -70,8 +70,8 @@ export function createRecorderUI({ engine, getState, getDevices, previewDevice, 
         const processed = document.querySelector('input[name=recMode]:checked')?.value === 'processed';
         const settings = getState().settings;
         const monitorDevice = $('recMonitor').checked ? previewDevice() : null;
-        $('recStatus').textContent = processed ? `Recording with the ${presetName()} voice effect.` : 'Recording the dry microphone.';
-        const started = recorder.start({ deviceId, processed, effect: settings.effect, pitch: settings.voicePitch || 0, mix: (settings.effectMix ?? 100) / 100, monitorDevice });
+        $('recStatus').textContent = processed ? `Recording with mic processing and the ${presetName()} voice effect.` : 'Recording the dry microphone.';
+        const started = recorder.start({ deviceId, processed, effect: settings.effect, pitch: settings.voicePitch || 0, mix: (settings.effectMix ?? 100) / 100, processing: settings.micProcessing?.values, monitorDevice });
         sync();
         await started;
         if (recorder.state !== 'recording') return;

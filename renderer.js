@@ -8,6 +8,7 @@ import { createStudio } from './studio-ui.js';
 import { createRecorderUI } from './recorder-ui.js';
 import { createTtsUI } from './tts-ui.js';
 import { createQueueUI } from './queue-ui.js';
+import { createMicUI } from './mic-ui.js';
 import { askText, askPick, askChoice } from './dialogs.js';
 import { isMac, cableOutputName, cableInputName, driverName, microphoneHelp, isCable, isVirtual, cableReturn, isFeedbackRoute, prettyKey, shortcutFromEvent } from './platform.js';
 import { configureMacUI } from './mac-ui.js';
@@ -20,6 +21,8 @@ let state = { clips: [], captures: [], settings: {}, projects: [], collections: 
 let collectionId = '', selecting = false;
 const selected = new Set();
 let filter = 'all', editing = null, devices = [], toastTimer, saveTimer, effectTimer, busy = false, view = 'board', dragId = null;
+// Set when an unplugged device ended a live broadcast or monitoring, so they can resume when it returns.
+let resume = null, resumeRetried = false;
 const SLOTS = 10;
 
 const duration = value => value ? `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, '0')}` : 'Ready';
@@ -57,11 +60,12 @@ async function run(action) {
 function showView(name) {
     if (view === 'studio' && name !== 'studio') studio.stopPreview();
     view = name;
-    for (const [id, key] of [['boardView', 'board'], ['voiceView', 'voice'], ['replayView', 'replay'], ['studioView', 'studio'], ['ttsView', 'tts']]) $(id).hidden = name !== key;
-    for (const [id, key] of [['boardNav', 'board'], ['voiceNav', 'voice'], ['replayNav', 'replay'], ['studioNav', 'studio'], ['ttsNav', 'tts']]) $(id).classList.toggle('active', name === key);
-    $('crumbView').textContent = { board: 'Soundboard', voice: 'Voice changer', replay: 'Replay buffer', studio: 'Sound Studio', tts: 'Text to speech' }[name];
+    for (const [id, key] of [['boardView', 'board'], ['micView', 'mic'], ['voiceView', 'voice'], ['replayView', 'replay'], ['studioView', 'studio'], ['ttsView', 'tts']]) $(id).hidden = name !== key;
+    for (const [id, key] of [['boardNav', 'board'], ['micNav', 'mic'], ['voiceNav', 'voice'], ['replayNav', 'replay'], ['studioNav', 'studio'], ['ttsNav', 'tts']]) $(id).classList.toggle('active', name === key);
+    $('crumbView').textContent = { board: 'Soundboard', mic: 'Mic processing', voice: 'Voice changer', replay: 'Replay buffer', studio: 'Sound Studio', tts: 'Text to speech' }[name];
     if (name === 'replay') drawWaveform();
     if (name === 'studio') studio.refresh();
+    if (name === 'mic') micUI.tick();
     if ($('guideDialog').open) $('guideDialog').close();
 }
 
@@ -515,6 +519,9 @@ const ttsUI = createTtsUI({
     connectAudio: () => { showView('board'); $('connectBtn').click(); }
 });
 for (const id of ['ttsNav', 'ttsBoardBtn', 'studioTtsBtn']) $(id).onclick = () => showView('tts');
+const micUI = createMicUI({ engine, toast, reportError, saveSettings, getState: () => state });
+$('micNav').onclick = () => showView('mic');
+$('micHearBtn').onclick = () => $('hearBtn').click();
 $('studioRecordBtn').onclick = () => recorderUI.open('studio');
 
 function padMenuItems(clip) {
@@ -582,6 +589,10 @@ function syncSettingsUI() {
     $('replaySeconds').value = String(state.settings.replaySeconds || 60);
     $('replayMic').checked = Boolean(state.settings.replayMic);
     $('replayAuto').checked = Boolean(state.settings.replayAuto);
+    $('autoReconnect').checked = state.settings.autoReconnect !== false;
+    $('fadeSeconds').value = String(state.settings.fadeSeconds || 2);
+    if (!$('fadeSeconds').value) $('fadeSeconds').value = '2';
+    micUI.sync();
     replayUI();
     syncVoiceUI();
     syncDucking();
@@ -648,20 +659,49 @@ async function refreshDevices(requestAccess = false) {
     deviceOptions($('monitorDevice'), 'audiooutput', state.settings.monitorId, 'Choose your headphones');
     const outputMissing = !concrete.some(d => d.deviceId === state.settings.outputId);
     const micMissing = state.settings.micId !== 'none' && !concrete.some(d => d.deviceId === state.settings.micId);
+    const lost = { live: false, monitor: false };
     if (engine.connected && (outputMissing || micMissing)) {
-        engine.disconnect();
-        toast('An audio device is unavailable. Reconnect it, scan devices, and connect audio again.', true);
+        engine.disconnect(); lost.live = true;
+        toast(state.settings.autoReconnect !== false ? 'An audio device was unplugged. PulseDeck will reconnect when it returns.' : 'An audio device is unavailable. Reconnect it, scan devices, and connect audio again.', true);
     }
     if (engine.previewing && micMissing) { engine.stopPreview(); toast('Voice preview stopped because the microphone disconnected.', true); }
     if (engine.monitoring && !concrete.some(d => d.deviceId === state.settings.monitorId)) {
         await engine.setMonitoring(false);
-        $('monitorToggle').checked = false;
+        $('monitorToggle').checked = false; lost.monitor = true;
         toast('Headphone monitoring stopped because its output disconnected.', true);
     }
+    if (state.settings.autoReconnect !== false && (lost.live || lost.monitor)) resume = { live: lost.live || Boolean(resume?.live), monitor: lost.monitor || Boolean(resume?.monitor) };
     routeHelp();
     connectionUI();
     saveSettings();
     recorderUI.refreshDevices();
+    await resumeDevices(concrete);
+}
+
+/**
+ * Goes live again, and restores headphone monitoring, once every device a lost session used is back.
+ * Only a session that ended because a device disappeared resumes; a manual disconnect never does.
+ */
+async function resumeDevices(concrete) {
+    if (!resume || busy || state.settings.autoReconnect === false) return;
+    const has = (id, kind) => concrete.some(d => d.deviceId === id && d.kind === kind);
+    if (resume.monitor && !engine.monitoring && has(state.settings.monitorId, 'audiooutput')) {
+        resume.monitor = false;
+        try { await setMonitoring(true); $('monitorToggle').checked = true; }
+        catch { $('monitorToggle').checked = false; }
+    }
+    const micReady = state.settings.micId === 'none' || has(state.settings.micId, 'audioinput');
+    if (resume?.live && !engine.connected && micReady && has(state.settings.outputId, 'audiooutput')) {
+        resume.live = false;
+        try { await goLive(); resumeRetried = false; toast('Your devices are back. Audio reconnected.'); }
+        catch (error) {
+            // A device that has only just appeared can refuse its first open; try once more shortly.
+            if (!resumeRetried) { resumeRetried = true; resume = { live: true, monitor: false }; setTimeout(() => run(() => refreshDevices()), 1500); }
+            else { resumeRetried = false; toast(`Could not reconnect automatically. ${error?.message || error}`, true); }
+        }
+    }
+    if (resume && !resume.live && !resume.monitor) resume = null;
+    connectionUI();
 }
 
 /** The private preview output: the chosen physical headphones, never the broadcast or a default device. */
@@ -713,6 +753,9 @@ function connectionUI() {
     $('hearBtn').setAttribute('aria-pressed', String(engine.monitoring && Boolean(state.settings.monitorVoice) && (live || engine.previewing)));
     $('hearBtn').querySelector('span:last-child').textContent = $('hearBtn').getAttribute('aria-pressed') === 'true' ? 'Stop listening' : 'Hear myself';
     $('hearBtn').querySelector('.btn-icon').textContent = $('hearBtn').getAttribute('aria-pressed') === 'true' ? '◉' : '◯';
+    $('micHearBtn').setAttribute('aria-pressed', $('hearBtn').getAttribute('aria-pressed'));
+    $('micHearBtn').querySelector('span:last-child').textContent = $('hearBtn').querySelector('span:last-child').textContent;
+    $('micHearBtn').querySelector('.btn-icon').textContent = $('hearBtn').querySelector('.btn-icon').textContent;
     checklist();
     pushOverlay();
     run(() => window.deck.setAudioActive(live || engine.monitoring || engine.previewing || Boolean(engine.replay)));
@@ -721,7 +764,13 @@ function connectionUI() {
 /* ─── Mixer controls ───────────────────────────────────────── */
 $('connectBtn').onclick = () => run(async () => {
     if (busy) return;
+    // A manual connect or disconnect always overrides a pending automatic reconnect.
+    resume = null; resumeRetried = false;
     if (engine.connected) { engine.disconnect(); return; }
+    await goLive();
+});
+
+async function goLive() {
     const mic = deviceLabel(state.settings.micId), output = deviceLabel(state.settings.outputId);
     if (isFeedbackRoute(mic, output)) throw new Error('Select your physical microphone. Using the virtual cable as your microphone would feed the mix back into itself.');
     if (engine.monitoring && state.settings.monitorId === state.settings.outputId) throw new Error('Choose separate outputs for broadcast and headphones.');
@@ -733,7 +782,7 @@ $('connectBtn').onclick = () => run(async () => {
     } finally {
         busy = false; $('connectBtn').disabled = false; connectionUI();
     }
-});
+}
 
 $('refreshDevices').onclick = () => run(async () => {
     $('refreshDevices').disabled = true;
@@ -743,6 +792,7 @@ $('refreshDevices').onclick = () => run(async () => {
 for (const [id, key] of [['micDevice', 'micId'], ['outputDevice', 'outputId'], ['monitorDevice', 'monitorId']]) {
     $(id).onchange = () => run(async () => {
         state.settings[key] = $(id).value;
+        resume = null;
         saveSettings(); routeHelp();
         if (key === 'monitorId' && engine.monitoring) { await engine.setMonitoring(false); $('monitorToggle').checked = false; }
         if (key === 'micId' && engine.previewing) engine.stopPreview();
@@ -1129,6 +1179,30 @@ for (const [id, value] of [['allTab', 'all'], ['favTab', 'favorites'], ['loopTab
     };
 }
 
+/* ─── Bleep and fade out ─── */
+function setCensor(on) {
+    if (on && !(engine.source && (engine.connected || engine.previewing))) { toast('Bleep works while your microphone is live. Connect audio with a microphone first.'); return; }
+    engine.setCensor(on);
+}
+$('censorBtn').addEventListener('pointerdown', event => { if (event.button === 0) { $('censorBtn').setPointerCapture?.(event.pointerId); setCensor(true); } });
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) $('censorBtn').addEventListener(type, () => engine.setCensor(false));
+$('censorBtn').addEventListener('keydown', event => { if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) { event.preventDefault(); setCensor(true); } });
+$('censorBtn').addEventListener('keyup', event => { if (event.key === ' ' || event.key === 'Enter') engine.setCensor(false); });
+window.addEventListener('blur', () => engine.setCensor(false));
+engine.addEventListener('censor', event => { $('censorBtn').setAttribute('aria-pressed', String(event.detail)); pushOverlay(); });
+
+$('fadeBtn').onclick = () => {
+    if (!engine.fading && !engine.instances.size) { toast('No sounds are playing.'); return; }
+    engine.fadeOutSounds(state.settings.fadeSeconds || 2);
+};
+engine.addEventListener('fade', event => {
+    $('fadeBtn').setAttribute('aria-pressed', String(event.detail));
+    $('fadeBtnText').textContent = event.detail ? 'Cancel fade' : 'Fade out';
+});
+$('fadeSeconds').onchange = () => { state.settings.fadeSeconds = Number($('fadeSeconds').value) || 2; saveSettings(); };
+$('autoReconnect').onchange = () => { state.settings.autoReconnect = $('autoReconnect').checked; if (!state.settings.autoReconnect) resume = null; saveSettings(); };
+engine.addEventListener('devicelost', () => { if (state.settings.autoReconnect !== false) resume = { live: true, monitor: Boolean(resume?.monitor) }; });
+
 /* ─── Ducking controls ─── */
 const DUCK_FIELDS = [['duckThreshold', 'threshold', ' dB'], ['duckReduction', 'reduction', ' dB'], ['duckAttack', 'attack', ' ms'], ['duckHold', 'hold', ' ms'], ['duckRelease', 'release', ' ms']];
 function syncDucking() {
@@ -1209,6 +1283,7 @@ setInterval(() => {
         $('replayLevelLabel').textContent = heard > 0.02 ? 'Sound' : 'Quiet';
     }
     if (engine.instances.size) pushOverlay(false);
+    micUI.tick();
     const ducking = state.settings.ducking?.enabled;
     const reduction = engine.context && ducking ? engine.duckingDb() : 0;
     $('duckState').textContent = !ducking ? 'Off' : reduction < -0.5 ? `Lowering sounds ${reduction.toFixed(0).replace('-', '−')} dB` : engine.connected && engine.source ? 'Listening for your voice' : 'On · connect your microphone';
@@ -1233,4 +1308,4 @@ await run(async () => {
 });
 
 // Automated runs measure the real engine; normal launches never expose internals.
-if (window.deck.testMode) window.__test = { engine, studio, recorder: recorderUI.recorder, tts: ttsUI, queue: queueUI.queue, state: () => state };
+if (window.deck.testMode) window.__test = { engine, studio, recorder: recorderUI.recorder, tts: ttsUI, queue: queueUI.queue, mic: micUI, state: () => state };

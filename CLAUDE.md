@@ -14,6 +14,7 @@ npm start              # run from source; data goes to ./PulseDeck Data
 npm test               # unit tests, then voice DSP checks, then the Playwright desktop integration test
 npm run dist           # Windows NSIS installer + portable zip into dist/
 npm run dist:mac:local # ad-hoc-signed Apple silicon DMG/ZIP (on a Mac)
+npm run install:mac    # build that Mac app and copy it to /Applications (quits a running copy first)
 npm run test:package   # smoke-test the packaged app in dist/ (build it first; PULSEDECK_EXE overrides the path)
 ```
 
@@ -26,7 +27,7 @@ node tests/voice-effects.cjs                                        # voice DSP 
 node tests/integration.cjs                                          # desktop integration only (launches Electron)
 ```
 
-- `tests/*.test.cjs` use `node:test`. `voice-effects.cjs` and `integration.cjs` are standalone Playwright scripts, so each one runs as a whole.
+- `tests/*.test.cjs` use `node:test`. `voice-effects.cjs`, `integration.cjs`, `features.cjs`, `feature-races.cjs`, and `mic-processing.cjs` are standalone Playwright scripts, so each one runs as a whole.
 - On Linux, run the Electron tests under `xvfb-run -a`.
 - Tests write temporary libraries, screenshots, and JSON reports to `test-results/`, which is gitignored.
 - `tests/mac-*-real.cjs` are opt-in checks against real Mac devices (BlackHole, system-audio permission). They are not part of `npm test`; see `docs/mac-setup.md`.
@@ -63,14 +64,17 @@ node tests/integration.cjs                                          # desktop in
 ### Audio graph (`audio.js`)
 
 ```
-mic lease → live tap → voice effect → mic gain ──────────────┬──────────────┐
-                                                             │ (sidechain)  ├→ mix → peak limiter → broadcast gain → sink (virtual cable)
-clips → envelope → clip gain → board gain → ducker (input 0) ┴→ boardOut ───┘                 └→ monitor bus → monitor limiter → <audio> → headphones
+mic lease → live tap → mic processing → voice effect → mic gain ──────────┬──────────────┐
+                                                                          │ (sidechain)  ├→ mix → peak limiter → broadcast gain → sink (virtual cable)
+clips → envelope → clip gain → fader → board gain → ducker (input 0) ─────┴→ boardOut ───┘                 └→ monitor bus → monitor limiter → <audio> → headphones
 previews (region editor, capture editor, Studio, recorder, TTS) → preview bus → preview limiter → second <audio> (setSinkId = monitorId only)
 ```
 
 - Playback is instance-based (`engine.instances`): `play(clip, { mode, owner, from })` resolves a handle whose `done` promise reports `{ reason }` once. Trigger modes are toggle/restart/overlap; exclusive groups stop other clips in the group; caps are 32 total / 8 per clip. Every trigger path calls `play`, which applies the clip's region (`playback-region.js`). `stopAll()` stops pads, the queue instance, and previews, and emits `stopall`; it never releases the microphone, replay, or a recording.
 - The preview bus is never connected to the board, mic, broadcast, or replay. `startAudition(deviceId)` refuses a missing/default device or the broadcast output (`code: 'NO_PREVIEW_DEVICE'`); the renderer's `previewDevice()` also refuses virtual devices.
+- Mic processing (`mic-processing.js`): input gain → high-pass → `mic-strip-worklet.js` (de-esser → gate → compressor, mono, no lookahead) → 3-band EQ → parallel exciter and bass enhancer → pan. `buildMicStrip()` wires `engine.micTap` to `engine.source`, which feeds the voice effect. While the strip is off it is a straight wire and nothing runs; only switching the whole strip on or off rebuilds it (`syncStrip()` compares the `settings.micProcessing.values` object by reference, so always replace that object rather than mutating it). Processed recordings build their own copy without pan.
+- Stage limits and built-in presets live in `mic-presets.json`, shared by the renderer and by `library.cjs` (`normalizeMicValues`). To add a control, add a param there and use it in `buildMicStrip` (or the worklet's `configure`); the screen in `mic-ui.js` is generated from the file. `settings.micProcessing` is `{ preset, values }` and `settings.micPresets` holds up to 24 saved presets.
+- `setCensor(on)` silences the mic gain and adds a 1 kHz tone to the mix while held. `fadeOutSounds(seconds)` ramps `engine.boardIn` (the fader every pad enters through), then stops the pads. Restore the fader with `resetFader()`, which sets the value directly: a future-dated automation event was skipped in Chromium when the fader went idle before the event time, leaving the next sound silent.
 - Microphone ownership: `acquireMic(deviceId)` returns a per-device lease; the stream stops when the last lease is released. The live chain and the recorder each connect their own tap node, so disconnecting one never cuts the other.
 - `ducking-worklet.js` lowers only the board, keyed by the live mic after mute and gain. Attack/release are 95% times. `routeDucking()` inserts the ducker only while ducking is on (turning it off releases to unity, then bypasses it), and the preview limiter is connected to its output only during a preview, so idle features add no audio-thread work.
 
@@ -100,6 +104,10 @@ previews (region editor, capture editor, Studio, recorder, TTS) → preview bus 
   2. `./PulseDeck Data` when unpackaged
   3. a portable `PulseDeck Data` folder next to the exe (Windows)
   4. `appData/PulseDeck/PulseDeck Data`
+
+### Device loss and reconnection (`renderer.js`)
+
+- When a device disappears, the engine emits `devicelost` (microphone track ended, or the sink changed) and `refreshDevices()` notices missing ids. Either sets `resume = { live, monitor }`. `resumeDevices()` runs after each device scan and calls `goLive()` / `setMonitoring(true)` once every needed device id is back. A manual connect or disconnect, a device-picker change, or switching `settings.autoReconnect` off clears `resume`.
 
 ### Shortcuts
 
@@ -132,6 +140,7 @@ previews (region editor, capture editor, Studio, recorder, TTS) → preview bus 
 - With `PULSEDECK_TEST=1` the renderer exposes `window.__test` (engine, studio, recorder, tts, queue, state) and records every toast in `window.__toasts`. `tests/features.cjs` measures real output by tapping `engine.board`, `engine.boardOut`, or `engine.previewBus` with a ScriptProcessor (which delivers audio about two buffers late, so wait before checking silence).
 - On CI runners the audio clock can run at about half of wall-clock speed. Tests that let audio play must wait on `engine.context.currentTime` (the `pause()` helper in `tests/features.cjs`), not on fixed wall-clock timeouts. Use DOM clicks (`press()`) for timing-sensitive controls, because Playwright's `click()` waits on animation frames that barely run in hidden windows. For the same reason, `page.waitForFunction` polls on animation frames by default; pass `{ polling: 25 }` (milliseconds) for any wait whose timing matters.
 - CI job logs need a token, but annotations are public. The Electron test scripts print failures as `::error::` annotations; read them with `curl -s https://api.github.com/repos/IsaacHHB/pulsedeck/check-runs/<job id>/annotations`.
+- `tests/mic-strip.test.cjs` runs the mic worklet in `vm` and checks the settings validation; `tests/mic-processing.cjs` renders the real chain in an `OfflineAudioContext`, then checks the live strip, Bleep, Fade out, and reconnection. An idle `GainNode` does not update `AudioParam.value`, so read a level only while audio is flowing through the node.
 - `tests/tts-real.cjs` (`npm run test:tts-real`) exercises this machine's real voices. The real-voice case in `tts.test.cjs` is skipped when `CI` is set; CI runs `tts-real.cjs` on macOS as a non-blocking step.
 
 ## Releasing ("push to prod")

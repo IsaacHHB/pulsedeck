@@ -18,6 +18,16 @@ The first ten sound pads use Command + Option + 1 through 9, then 0. Command + O
 
 Closing the main window keeps audio running. Click the Dock icon to reopen. Quit PulseDeck from its app menu to stop it completely.
 
+## Mic processing and USB microphones
+
+Open *Mic processing* to shape your microphone before it reaches your apps. Choose a preset, then click *Hear myself* (or connect audio) and speak normally. Set *Input gain* so the Input meter peaks between −18 and −10 dB, and lower it if the readout turns red. The yellow bars show how much the de-esser, gate, and compressor are turning the microphone down. *Save as preset…* keeps your settings under *My presets*.
+
+A USB microphone with a headphone jack, such as the RØDE PodMic USB, appears twice: as a microphone and as an output. Choose it as the PulseDeck microphone, and choose its output under *Headphones* to monitor through the jack on the microphone. If the microphone has processing of its own (the PodMic USB's is set in RØDE Central), switch one of the two off so your voice is not processed twice. With the *RØDE PodMic USB* preset, turn the microphone's own processing off.
+
+If you move a USB microphone between computers with a USB switch, leave *Reconnect when my devices return* on. PulseDeck stops the broadcast when the microphone leaves and goes live again, with headphone monitoring, when it returns. A manual *Disconnect audio* is never undone.
+
+*Bleep* at the top of the window replaces your voice with a tone while you hold it. *Fade out* in the mixer fades every playing sound to silence over the time chosen next to it, then stops it.
+
 ## Replay
 
 Enable the replay buffer and allow system-audio capture when macOS asks. If access was denied, allow PulseDeck under System Audio Recording in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen PulseDeck. Version 0.6.4 needs audio access only; full screen-recording access is unnecessary. Use the packaged PulseDeck app, because development launches may use their parent terminal's permission identity.

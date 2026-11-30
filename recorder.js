@@ -1,4 +1,5 @@
 import { buildVoiceEffect } from './voice-effects.js';
+import { buildMicStrip } from './mic-processing.js';
 
 export const TAKE_LIMIT_SECONDS = 180;
 export const MIN_TAKE_SECONDS = 0.1;
@@ -6,7 +7,8 @@ export const MIN_TAKE_SECONDS = 0.1;
 /**
  * One microphone take. The recorder leases the microphone from the engine (sharing the live stream when
  * the device matches), taps it before the broadcast gain and mute, and never touches the live chain.
- * Dry takes record the raw microphone; processed takes run their own copy of the current voice effect.
+ * Dry takes record the raw microphone; processed takes run their own copy of the microphone processing
+ * and the current voice effect, so a take sounds the way the live microphone does.
  */
 export class Recorder extends EventTarget {
     constructor(engine) {
@@ -21,7 +23,7 @@ export class Recorder extends EventTarget {
     emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
 
     /** Starts a take. Device and effect are fixed for the whole take. */
-    async start({ deviceId, processed = false, effect = 'clean', pitch = 0, mix = 1, monitorDevice = null, maxSeconds = TAKE_LIMIT_SECONDS }) {
+    async start({ deviceId, processed = false, effect = 'clean', pitch = 0, mix = 1, processing = null, monitorDevice = null, maxSeconds = TAKE_LIMIT_SECONDS }) {
         if (this.state !== 'idle') throw new Error('A recording is already running.');
         if (!deviceId || deviceId === 'none') throw new Error('Choose a microphone to record. Sounds only has no microphone.');
         const token = ++this.token;
@@ -41,9 +43,12 @@ export class Recorder extends EventTarget {
             sink.gain.value = 0; meter.fftSize = 256;
             const node = new AudioWorkletNode(ctx, 'take-recorder', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], processorOptions: { maxFrames: Math.round(Math.min(TAKE_LIMIT_SECONDS, Math.max(0.1, Number(maxSeconds) || TAKE_LIMIT_SECONDS)) * ctx.sampleRate) } });
             lease.source.connect(tap);
-            const chain = processed ? buildVoiceEffect(ctx, tap, input, effect, { pitch, mix }) : (tap.connect(input), null);
+            // Processed takes: tap → mic processing (mono, no pan) → voice effect → input.
+            const cleaned = processed ? ctx.createGain() : null;
+            const strip = processed ? buildMicStrip(ctx, tap, cleaned, processing, { pan: false }) : null;
+            const chain = processed ? buildVoiceEffect(ctx, cleaned, input, effect, { pitch, mix }) : (tap.connect(input), null);
             input.connect(node); input.connect(meter); node.connect(sink); sink.connect(ctx.destination);
-            const session = { token, lease, tap, input, node, sink, meter, chain, chunks: [], frames: 0, startedAt: performance.now(), processed, deviceId, monitor: null, finished: null };
+            const session = { token, lease, tap, input, node, sink, meter, chain, strip, cleaned, chunks: [], frames: 0, startedAt: performance.now(), processed, deviceId, monitor: null, finished: null };
             session.finished = new Promise(resolve => { session.resolveFinished = resolve; });
             node.port.onmessage = event => {
                 if (event.data.type === 'chunk') { session.chunks.push(event.data.samples); session.frames += event.data.samples.length; }
@@ -88,6 +93,7 @@ export class Recorder extends EventTarget {
         session.offEnded?.();
         if (session.monitor && this.engine.auditionSession === session.monitor) this.engine.stopAudition();
         for (const node of session.chain?.nodes || []) { if (typeof node.stop === 'function') { try { node.stop(); } catch { /* stopped */ } } node.disconnect(); }
+        session.strip?.dispose(); session.cleaned?.disconnect();
         try { session.lease.source.disconnect(session.tap); } catch { /* already disconnected */ }
         for (const node of [session.tap, session.input, session.node, session.sink, session.meter]) node.disconnect();
         session.node.port.onmessage = null;

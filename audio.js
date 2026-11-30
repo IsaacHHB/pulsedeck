@@ -1,13 +1,14 @@
 import { buildVoiceEffect } from './voice-effects.js';
+import { buildMicStrip } from './mic-processing.js';
 import { isMac, microphoneHelp } from './platform.js';
 import { resolveRegion, regionKey, envelopePoints, applyEnvelope } from './playback-region.js';
 
 /**
  * PulseDeck audio engine.
  *
- *  microphone ─ voice effect ─ mic gain ─┐
- *                                        ├─ mix ─ limiter ─ broadcast gain ─ context sink (virtual cable)
- *  clips ─ clip gain ─ soundboard gain ──┘            └──── monitor bus ─ headphones (optional)
+ *  microphone ─ mic processing ─ voice effect ─ mic gain ─┐
+ *                                                         ├─ mix ─ limiter ─ broadcast gain ─ context sink (virtual cable)
+ *  clips ─ clip gain ─ fader ─ soundboard gain ───────────┘            └──── monitor bus ─ headphones (optional)
  *
  *  editor / TTS / Studio preview ─ preview bus ─ preview limiter ─ headphones only (never the mix)
  *
@@ -20,6 +21,8 @@ export const INSTANCE_LIMITS = Object.freeze({ total: 32, perClip: 8 });
 const MAX_BOOST_DB = 20, MAX_CUT_DB = -14;
 const dbToGain = db => 10 ** (db / 20);
 const LOOP_FADE_MIN_SECONDS = 0.05;
+const CENSOR_HZ = 1000, CENSOR_LEVEL = 0.18;
+const toDb = value => value > 0 ? Math.max(-90, 20 * Math.log10(value)) : -90;
 
 /**
  * RMS loudness of frames [start, end) in dBFS, ignoring near-silent blocks so gaps and fades don't skew it.
@@ -95,16 +98,19 @@ export class AudioEngine extends EventTarget {
         if (this.context) { await this.context.resume(); return; }
         const ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000, sinkId: { type: 'none' } });
         if (!ctx.setSinkId) { await ctx.close(); throw new Error('This audio runtime cannot select an output device.'); }
-        try { await ctx.audioWorklet.addModule('./limiter-worklet.js'); await ctx.audioWorklet.addModule('./ducking-worklet.js'); }
+        try { for (const module of ['limiter', 'ducking', 'mic-strip']) await ctx.audioWorklet.addModule(`./${module}-worklet.js`); }
         catch (error) { await ctx.close(); throw error; }
         this.context = ctx;
         ctx.addEventListener('sinkchange', () => {
             if (this.connected && ctx.sinkId !== this.settings.outputId) {
+                this.emit('devicelost', 'output');
                 this.disconnect();
                 this.emit('fault', 'The broadcast output changed. Choose your output and reconnect.');
             }
         });
         this.board = ctx.createGain();
+        // Pads enter through this fader, so fading sounds out never fights the saved soundboard volume.
+        this.boardIn = ctx.createGain(); this.boardIn.connect(this.board);
         this.mic = ctx.createGain();
         // The ducker sits between the board and the mix only while ducking is on (see routeDucking), so it costs nothing otherwise.
         this.boardOut = this.board; this.ducker = null; this.duckGain = 1;
@@ -202,10 +208,16 @@ export class AudioEngine extends EventTarget {
         this.releaseMic();
         this.micLease = lease;
         this.stream = lease.stream;
-        this.source = this.context.createGain();
-        lease.source.connect(this.source);
+        const ctx = this.context;
+        // Raw tap → mic processing → `source`, which feeds the voice effect.
+        this.micTap = ctx.createGain(); this.source = ctx.createGain();
+        this.inputMeter = ctx.createAnalyser(); this.inputMeter.fftSize = 4096;
+        lease.source.connect(this.micTap); this.micTap.connect(this.inputMeter);
+        this.stripValues = this.settings.micProcessing?.values;
+        this.strip = buildMicStrip(ctx, this.micTap, this.source, this.stripValues);
         lease.offEnded = lease.onEnded(() => {
             if (this.micLease === lease && (this.connected || this.previewing)) {
+                this.emit('devicelost', 'microphone');
                 this.disconnect();
                 this.emit('fault', 'Your microphone disconnected. Select it again and reconnect.');
             }
@@ -216,9 +228,11 @@ export class AudioEngine extends EventTarget {
     /** Releases only the live mixer's lease; a recording on the same device keeps its stream. */
     releaseMic() {
         this.clearEffects();
-        const lease = this.micLease, tap = this.source;
+        const lease = this.micLease, tap = this.micTap;
+        this.strip?.dispose();
         if (tap) { try { lease?.source.disconnect(tap); } catch { /* not connected */ } tap.disconnect(); }
-        this.source = null; this.stream = null; this.micLease = null;
+        this.source?.disconnect(); this.inputMeter?.disconnect();
+        this.source = null; this.micTap = null; this.inputMeter = null; this.strip = null; this.stream = null; this.micLease = null;
         lease?.offEnded?.();
         lease?.release();
     }
@@ -250,7 +264,9 @@ export class AudioEngine extends EventTarget {
         this.connected = false;
         this.previewing = false;
         if (this.context) { this.broadcast.gain.cancelScheduledValues(this.context.currentTime); this.broadcast.gain.value = 0; }
+        this.setCensor(false);
         this.stopPads('disconnect');
+        this.endFade();
         this.releaseMic();
         if (wasLive || this.context) this.emit('connection', false);
     }
@@ -268,6 +284,7 @@ export class AudioEngine extends EventTarget {
     stopPreview() {
         if (!this.previewing) return;
         this.previewing = false;
+        this.setCensor(false);
         this.releaseMic();
         this.emit('connection', false);
     }
@@ -277,7 +294,8 @@ export class AudioEngine extends EventTarget {
         if (!this.context) return;
         const now = this.context.currentTime;
         this.board.gain.setTargetAtTime((this.settings.boardVolume ?? 100) / 100, now, 0.015);
-        this.mic.gain.setTargetAtTime(this.muted ? 0 : (this.settings.micVolume ?? 100) / 100, now, 0.015);
+        this.mic.gain.setTargetAtTime(this.muted || this.censoring ? 0 : (this.settings.micVolume ?? 100) / 100, now, this.censoring ? 0.003 : 0.015);
+        this.syncStrip();
         this.monitorBus.gain.setTargetAtTime(this.monitoring ? (this.settings.monitorVolume ?? 50) / 100 : 0, now, 0.015);
         this.previewBus.gain.setTargetAtTime((this.settings.monitorVolume ?? 50) / 100, now, 0.015);
         this.routeDucking();
@@ -330,6 +348,113 @@ export class AudioEngine extends EventTarget {
 
     /** Current board reduction in dB (0 when not ducking). */
     duckingDb() { return this.duckGain > 0 ? 20 * Math.log10(this.duckGain) : -60; }
+
+    /** Applies changed microphone-processing values. Only switching the whole strip on or off rebuilds it. */
+    syncStrip() {
+        const values = this.settings.micProcessing?.values;
+        if (!this.strip || values === this.stripValues) return;
+        this.stripValues = values;
+        if (Boolean(values?.enabled) === this.strip.active) { this.strip.update(values); return; }
+        this.strip.dispose();
+        this.strip = buildMicStrip(this.context, this.micTap, this.source, values);
+    }
+
+    /**
+     * Microphone meters in dBFS: `input` is the level entering the dynamics (after input gain and the
+     * high-pass), or the raw microphone while processing is off. Reductions are positive dB.
+     * Returns null when no microphone is open.
+     */
+    micMeters() {
+        if (!this.micTap) return null;
+        const strip = this.strip?.meters();
+        if (this.strip?.active) {
+            if (!strip) return { active: true, input: -90, output: -90, gate: 0, comp: 0, deess: 0, open: true };
+            return { active: true, input: toDb(strip.in), output: toDb(strip.out), gate: -toDb(strip.gate), comp: -strip.comp, deess: -toDb(strip.deess), open: strip.open };
+        }
+        const values = new Float32Array(this.inputMeter.fftSize);
+        this.inputMeter.getFloatTimeDomainData(values);
+        let peak = 0;
+        for (const value of values) { const size = Math.abs(value); if (size > peak) peak = size; }
+        return { active: false, input: toDb(peak), output: toDb(peak), gate: 0, comp: 0, deess: 0, open: true };
+    }
+
+    /**
+     * Censor: while on, the microphone is silenced and a 1 kHz tone takes its place in the mix.
+     * Works only while the microphone is live or being previewed.
+     */
+    setCensor(on) {
+        on = Boolean(on) && Boolean(this.context) && Boolean(this.source) && (this.connected || this.previewing);
+        if (on === Boolean(this.censoring)) return;
+        this.censoring = on;
+        const ctx = this.context, now = ctx.currentTime;
+        if (on) {
+            const tone = ctx.createOscillator(), level = ctx.createGain();
+            tone.frequency.value = CENSOR_HZ; level.gain.value = 0;
+            level.gain.setTargetAtTime(CENSOR_LEVEL, now, 0.003);
+            tone.connect(level); level.connect(this.mix); tone.start();
+            this.censorTone = { tone, level };
+        } else if (this.censorTone) {
+            const { tone, level } = this.censorTone;
+            this.censorTone = null;
+            level.gain.setTargetAtTime(0, now, 0.003);
+            tone.onended = () => { tone.disconnect(); level.disconnect(); };
+            tone.stop(now + 0.05);
+        }
+        this.applySettings(this.settings);
+        this.emit('censor', on);
+    }
+
+    /**
+     * Fades every playing sound to silence over `seconds`, then stops them. Calling it again during
+     * the fade brings the sounds back. Returns true when a fade started.
+     */
+    fadeOutSounds(seconds = 2) {
+        if (!this.context) return false;
+        const now = this.context.currentTime, param = this.boardIn.gain;
+        if (this.fading) {
+            this.fading = false; clearTimeout(this.fadeTimer);
+            if (param.cancelAndHoldAtTime) param.cancelAndHoldAtTime(now); else param.cancelScheduledValues(now);
+            param.setTargetAtTime(1, now, 0.08);
+            // Land exactly on unity afterwards, even if the sounds end before the fade back finishes.
+            this.faderTimer = setTimeout(() => this.resetFader(), 600);
+            this.emit('fade', false);
+            return false;
+        }
+        if (!this.instances.size) return false;
+        const length = Math.max(0.1, Math.min(30, Number(seconds) || 2)), end = now + length;
+        clearTimeout(this.faderTimer); this.faderTimer = null;
+        this.fading = true;
+        param.cancelScheduledValues(now); param.setValueAtTime(1, now); param.linearRampToValueAtTime(0, end);
+        // The audio clock can run slower than the wall clock, so completion is checked against it.
+        const check = () => {
+            if (!this.fading) return;
+            if (this.context.currentTime < end) { this.fadeTimer = setTimeout(check, 40); return; }
+            this.stopPads('fade'); this.endFade();
+        };
+        this.fadeTimer = setTimeout(check, 40);
+        this.emit('fade', true);
+        return true;
+    }
+
+    /** Ends a fade. The fader returns to unity once the stopped sounds have finished their short release. */
+    endFade() {
+        if (!this.context) return;
+        const wasFading = this.fading;
+        this.fading = false; clearTimeout(this.fadeTimer);
+        if (!wasFading) { this.resetFader(); return; }
+        this.faderTimer = setTimeout(() => this.resetFader(), 120);
+        this.emit('fade', false);
+    }
+
+    /**
+     * Puts the fader back at unity immediately. The value is set directly: a future-dated automation
+     * event can be skipped when the fader goes idle before it is reached, which would leave it silent.
+     */
+    resetFader() {
+        clearTimeout(this.faderTimer); this.faderTimer = null;
+        this.boardIn.gain.cancelScheduledValues(0);
+        this.boardIn.gain.value = 1;
+    }
 
     toggleMute() { this.muted = !this.muted; this.applySettings(this.settings); this.emit('mute', this.muted); }
 
@@ -488,6 +613,8 @@ export class AudioEngine extends EventTarget {
             if (active.length >= INSTANCE_LIMITS.perClip) throw new Error(`“${clip.name}” is already playing ${INSTANCE_LIMITS.perClip} times. Stop it before starting another copy.`);
         } else this.stop(clip.id, 'restart');
         if (this.instances.size >= INSTANCE_LIMITS.total) throw new Error(`${INSTANCE_LIMITS.total} sounds are already playing. Stop some before starting another.`);
+        // A new sound during a fade-out ends the fade: the fading sounds stop and the new one plays at full level.
+        if (this.fading) { this.stopPads('fade'); this.endFade(); }
         if (clip.exclusiveGroupId) {
             for (const other of [...this.instances.values()]) if (other.groupId === clip.exclusiveGroupId && other.clipId !== clip.id) this.stopInstance(other, 'group');
         }
@@ -522,8 +649,9 @@ export class AudioEngine extends EventTarget {
         }
         const source = ctx.createBufferSource(), env = ctx.createGain(), gain = ctx.createGain();
         source.buffer = buffer;
+        if (this.faderTimer) this.resetFader();
         gain.gain.value = inst.gainOverride ?? this.clipGain(clip);
-        source.connect(env); env.connect(gain); gain.connect(this.board);
+        source.connect(env); env.connect(gain); gain.connect(this.boardIn);
         const when = ctx.currentTime;
         const from = Math.max(0, Math.min(Number(inst.from) || 0, region.duration - 1 / buffer.sampleRate));
         Object.assign(inst, { state: 'playing', source, env, gain, region, startedAt: when - from, duration: region.duration });
@@ -626,6 +754,7 @@ export class AudioEngine extends EventTarget {
     /** Stop all: every pad, queued sound, and preview. Microphone, replay, and recordings keep running. */
     stopAll() {
         this.stopPads('stopAll');
+        this.endFade();
         this.stopAudition();
         this.emit('stopall');
     }

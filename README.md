@@ -13,10 +13,11 @@ A local Mac and Windows soundboard, microphone mixer, voice changer, and replay 
 - **Text to speech** — type a phrase, preview it privately, speak it through your broadcast, save it as a pad, or insert it into Studio. Uses the voices installed on your computer.
 - **Organize and play** — favorites, tags (searchable), collections, per-pad retrigger modes (toggle, restart, overlap), exclusive groups, a playback queue, and optional ducking that lowers sounds while you speak.
 - **Export and back up** — export a pad's played region or its original file, and back up or restore your whole library as a portable folder.
+- **Mic processing** — a channel strip for your microphone: input gain, high-pass filter, de-esser, noise gate, compressor, three-band equalizer, exciter, bass enhancer, and pan, with live input, reduction, and output meters. Start from a preset (Clean up, Podcast studio, Broadcast, Gaming / noisy room, Call clarity, RØDE PodMic USB) and save your own. It runs before the voice changer and adds no delay.
 - **Voice changer** — 25 presets (pitch shifts, monsters, robots, radios, rooms…) plus an extra-pitch slider and effect-strength blend. Preview yourself in your headphones before going live.
 - **Replay buffer** — keeps the last 30 s–3 min of everything you hear (friends on Discord, game chat, the game itself). Press `Ctrl+Alt+R` to save it, trim it on a waveform, and add it to the soundboard.
 - **Game overlay** — a small always-on-top deck (`Ctrl+Alt+O`) you can click while playing.
-- **Mixer** — separate microphone and soundboard levels, mute, headphone monitoring, and a setup checklist.
+- **Mixer** — separate microphone and soundboard levels, mute, a *Bleep* button that replaces your voice with a tone while you hold it, *Fade out* for playing sounds, ducking, headphone monitoring, a setup checklist, and automatic reconnection when a USB microphone or headset is unplugged and comes back.
 
 On Windows, PulseDeck sends your mixed voice and sounds into a **virtual audio cable** ([VB-CABLE](https://vb-audio.com/Cable/), free), and any app that accepts a Windows microphone — Discord, OBS, Steam, games, Zoom, browsers — picks it up as `CABLE Output`.
 
@@ -33,6 +34,8 @@ Requires macOS 14.2 or later. Apple silicon is the primary tested Mac target.
 The replay buffer requests Mac system-audio capture access separately. Allow PulseDeck under **System Settings → Privacy & Security → Screen & System Audio Recording** if prompted. The buffer keeps audio in memory until you save a clip; it does not save screen video. Use the packaged app for capture testing, because running from a terminal can attribute permissions to the terminal instead.
 
 Mac shortcuts use **Command + Option** instead of Control + Alt on Windows. Closing the main window leaves PulseDeck and its audio running; click its Dock icon to reopen, or use **PulseDeck → Quit PulseDeck** to stop it. The overlay is configured to appear across desktops and full-screen spaces.
+
+To build this copy and put it in Applications on an Apple silicon Mac, run `npm ci` once and then `npm run install:mac`. macOS may ask for microphone access again after a rebuild, because each ad-hoc build is signed differently.
 
 Local Mac builds use ad-hoc signing and manual updates. Developer ID signed, notarized releases support automatic updates. See [Mac setup and verification](docs/mac-setup.md).
 
@@ -86,6 +89,7 @@ The desktop tests drive the real app with Playwright; on Linux run them under `x
 | `studio-model.js`, `studio-audio.js`, `studio-ui.js`, `dialogs.js` | Sound Studio data model, preview/render scheduling, and interface |
 | `recorder.js`, `recorder-ui.js`, `recorder-worklet.js` | Microphone takes |
 | `tts-ui.js`, `queue.js`, `queue-ui.js`, `ducking-worklet.js` | Text to speech panel, playback queue, and microphone-driven ducking |
+| `mic-processing.js`, `mic-strip-worklet.js`, `mic-presets.json`, `mic-ui.js` | Microphone channel strip: the chain, its dynamics worklet (de-esser, gate, compressor), the stage limits and presets, and the Mic processing screen |
 | `voice-effects.js`, `voice-presets.json` | Voice changer DSP graph and presets |
 | `replay-worklet.js`, `wav.js` | Ring-buffer audio worklet and WAV helpers |
 | `overlay.html`, `overlay.js`, `overlay.css` | The always-on-top game overlay |

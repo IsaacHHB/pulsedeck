@@ -592,3 +592,28 @@ dialog .check-row { font-weight: 500; margin: 8px 0; }
 .duck-controls { padding: 6px 2px 2px; }
 .duck-controls[hidden] { display: none; }
 .duck-controls .volume-row { font-size: 11.5px; margin-top: 4px; }
+
+/* ─── Mic processing ─── */
+.mic-hero { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px 16px; align-items: center; padding: 12px 14px; border-radius: 12px; border: 1px solid #33473a; background: linear-gradient(135deg, #1f2b24, #1a1c24 70%); margin-bottom: 12px; }
+.mic-hero .switch.big input:checked + span { background: var(--accent); }
+.mic-hero .switch.big input:checked + span::before { background: var(--accent-ink); }
+.mic-preset-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-soft); }
+.mic-preset-actions select { min-width: 220px; width: auto; }
+.mic-meters { display: grid; gap: 7px; padding: 12px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--edge); }
+.mic-meter-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) 96px; gap: 12px; align-items: center; font-size: 12px; color: var(--text-soft); }
+.mic-meter-row .meter { margin-bottom: 0; }
+.mic-meter-row output { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.mic-meter-row output.hot { color: var(--danger); font-weight: 600; }
+.reduction-meter > div { background: #eac568; }
+.mic-meter-help { margin: 8px 2px 14px; }
+.mic-stages { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; align-items: start; }
+.mic-stage .control-head { margin-bottom: 2px; }
+.mic-stage .field-help { margin: 0 0 8px; min-height: 2.9em; }
+.mic-stage .volume-row output { font-variant-numeric: tabular-nums; color: var(--muted); }
+.mic-stage.stage-off .mic-stage-controls, .mic-panel.strip-off .mic-stages { opacity: .55; }
+.censor-button[aria-pressed=true] { background: var(--danger-soft); border-color: #6a3a40; color: #f7c4c7; }
+.censor-button[aria-pressed=true] .chip-icon { color: var(--danger); }
+#fadeBtn[aria-pressed=true] { background: var(--accent-soft); border-color: #4a6135; color: #dcf7b0; }
+.fade-row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.fade-row button { flex-shrink: 0; }
+.fade-row select { flex: 1; min-width: 0; }

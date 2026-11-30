@@ -26,7 +26,8 @@ async function until(fn) {
   bytes.writeUInt32LE(rate, 24); bytes.writeUInt32LE(rate * 2, 28); bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34);
   bytes.write('data', 36); bytes.writeUInt32LE(bytes.length - 44, 40);
   for (let i = 0; i < rate * 68; i++) {
-    const t = i / rate, hz = t < 2 ? 731 : t >= 64 && t < 66 ? 1357 : 0;
+    // High-frequency markers are less likely to overlap speech or music playing on the Mac.
+    const t = i / rate, hz = t < 2 ? 17311 : t >= 64 && t < 66 ? 18181 : 0;
     if (hz) bytes.writeInt16LE(Math.round(Math.sin(2 * Math.PI * hz * t) * 4000), 44 + i * 2);
   }
   const tone = path.join(data, 'tones.wav'); await fs.writeFile(tone, bytes);
@@ -75,9 +76,10 @@ async function until(fn) {
         return best;
       }
       const result = { version: await window.deck.version(), duration: buffer.duration, samples: buffer.length,
-        sampleRate: buffer.sampleRate, earlyTone: strongest(731), lateTone: strongest(1357) };
+        sampleRate: buffer.sampleRate, earlyTone: strongest(17311), lateTone: strongest(18181) };
       await ctx.close(); return result;
     });
+    console.log('Saved minute:', report);
     assert.equal(report.duration, 60); assert.equal(report.samples, report.sampleRate * 60);
     assert.ok(report.lateTone > 0.001, 'Recent system audio missing');
     assert.ok(report.earlyTone < report.lateTone * 0.2, 'Audio older than 60 seconds remains');

@@ -13,6 +13,7 @@
 
         <nav class="nav-list" aria-label="Views">
             <button class="nav active" id="boardNav" data-view="board"><span class="nav-icon">▦</span><span class="nav-text">Soundboard</span><small id="navCount">0</small></button>
+            <button class="nav" id="micNav" data-view="mic"><span class="nav-icon">≋</span><span class="nav-text">Mic processing</span><small id="navMic">Off</small></button>
             <button class="nav" id="voiceNav" data-view="voice"><span class="nav-icon">◉</span><span class="nav-text">Voice changer</span><small id="navVoice">Natural</small></button>
             <button class="nav" id="replayNav" data-view="replay"><span class="nav-icon">●</span><span class="nav-text">Replay buffer</span><small id="navReplay">Off</small></button>
             <button class="nav" id="studioNav" data-view="studio"><span class="nav-icon">◧</span><span class="nav-text">Sound Studio</span><small id="navStudio">—</small></button>
@@ -45,6 +46,7 @@
                 <button class="chip update-chip" id="updateBtn" hidden title="An update has been downloaded"><span class="chip-icon">↑</span><span id="updateBtnText">Restart to update</span></button>
                 <button class="chip" id="overlayBtn" title="Show or hide the in-game overlay (Ctrl+Alt+O)" aria-pressed="false"><span class="chip-icon">▣</span><span id="overlayBtnText">Overlay</span></button>
                 <button class="chip" id="headerVoice" title="Open the voice changer"><span class="chip-icon voice-symbol" id="headerVoiceSymbol">◌</span><span id="headerVoiceName">Natural</span></button>
+                <button id="censorBtn" class="chip censor-button" aria-pressed="false" title="Hold to replace your voice with a bleep"><span class="chip-icon">✱</span><span>Bleep</span></button>
                 <button id="muteBtn" class="chip mute-button" aria-pressed="false" title="Mute microphone (Ctrl+Alt+M)"><span class="mute-icon">●</span><span class="mute-text">Mic live</span></button>
                 <div class="status-pill" id="statusPill"><i></i><span>Offline</span></div>
             </div>
@@ -108,6 +110,36 @@
                         <span id="libraryHint">Click a pad to play, click again to stop.</span>
                         <span class="footer-hint">Drag pads to reorder — the first ten get Ctrl+Alt+1…9, 0 · right-click to edit</span>
                     </div>
+                </section>
+
+                <!-- Mic processing view -->
+                <section class="view mic-panel" id="micView" hidden>
+                    <div class="mic-hero" id="micHero">
+                        <label class="switch big"><input type="checkbox" id="micEnabled" aria-label="Microphone processing"><span></span></label>
+                        <div class="hero-text">
+                            <h2 id="micPresetName">Off</h2>
+                            <p id="micPresetDescription" aria-live="polite">Your microphone exactly as it arrives. No processing runs.</p>
+                        </div>
+                        <button class="secondary hear-button" id="micHearBtn" aria-pressed="false" title="Preview your processed voice in your headphones"><span class="btn-icon">◯</span><span>Hear myself</span></button>
+                        <div class="mic-preset-actions">
+                            <label for="micPreset">Preset</label>
+                            <select id="micPreset"></select>
+                            <button class="secondary" id="micPresetSave" title="Keep the current settings as a preset of your own">Save as preset…</button>
+                            <button class="text-button danger" id="micPresetDelete" hidden>Delete preset</button>
+                        </div>
+                    </div>
+
+                    <div class="mic-meters" id="micMeters">
+                        <div class="mic-meter-row"><span>Input</span><div class="meter level-meter"><div id="micInFill"></div></div><output id="micInValue">Mic off</output></div>
+                        <div class="mic-meter-row"><span>De-esser</span><div class="meter reduction-meter"><div id="micDeessFill"></div></div><output id="micDeessValue">—</output></div>
+                        <div class="mic-meter-row"><span>Gate</span><div class="meter reduction-meter"><div id="micGateFill"></div></div><output id="micGateValue">—</output></div>
+                        <div class="mic-meter-row"><span>Compressor</span><div class="meter reduction-meter"><div id="micCompFill"></div></div><output id="micCompValue">—</output></div>
+                        <div class="mic-meter-row"><span>Output</span><div class="meter level-meter"><div id="micOutFill"></div></div><output id="micOutValue">—</output></div>
+                    </div>
+                    <p class="field-help mic-meter-help" id="micMeterHelp">Connect audio or click Hear myself to see your levels. Processing runs before the voice changer, so effects get a clean, even voice.</p>
+
+                    <div class="mic-stages" id="micStages"></div>
+                    <p class="field-help voice-note">Processing applies to your microphone only, on the broadcast, in headphone monitoring, and in recordings made with processing. If your microphone has processing of its own, turn one of the two off so your voice is not processed twice.</p>
                 </section>
 
                 <!-- Voice changer view -->
@@ -376,6 +408,8 @@
 
                 <button class="connect-button" id="connectBtn"><span class="connect-text">Connect audio</span><span class="connect-arrow">↗</span></button>
 
+                <label class="check-row" title="When an unplugged microphone, cable, or headset comes back, go live again with the same devices."><input type="checkbox" id="autoReconnect" checked><span>Reconnect when my devices return</span></label>
+
                 <div class="meter-label"><span>Mix level</span><span id="levelLabel">SILENT</span></div>
                 <div class="meter"><div id="levelFill"></div></div>
 
@@ -408,6 +442,11 @@
                     <span><strong>Auto-level sounds</strong><small>Evens out quiet and loud clips</small></span>
                     <span class="switch"><input type="checkbox" id="autoLevel" checked><span></span></span>
                 </label>
+
+                <div class="fade-row">
+                    <button class="secondary" id="fadeBtn" aria-pressed="false" title="Fade every playing sound to silence, then stop it. Click again during the fade to bring the sounds back."><span class="btn-icon">◣</span><span id="fadeBtnText">Fade out</span></button>
+                    <select id="fadeSeconds" aria-label="Fade-out length"><option value="1">over 1 second</option><option value="2" selected>over 2 seconds</option><option value="3">over 3 seconds</option><option value="5">over 5 seconds</option><option value="10">over 10 seconds</option></select>
+                </div>
 
                 <div class="divider"></div>
 
@@ -522,6 +561,11 @@
             <p>The playback-region editor, Sound Studio, the recorder, and Text to speech preview only through the headphones chosen under <em>Headphones</em> in the mixer. They never play through the broadcast output, and if no headphones are chosen PulseDeck asks you to pick them instead of using your speakers. <em>Speak now</em> and pads are the only things that reach your apps.</p>
             <p>Other programs that record your computer's system audio, including PulseDeck's own replay buffer, can hear whatever plays through your default output. If that output is your headphones, they may also record previews. Pick a different default output while previewing if that matters.</p>
         </div>
+        <div class="guide-note">
+            <strong>Mic processing, Bleep, and Fade out</strong>
+            <p>The <em>Mic processing</em> tab is a channel strip for your microphone: input gain, a high-pass filter, a de-esser, a noise gate, a compressor, a three-band equalizer, an exciter, a bass enhancer, and pan. Pick a preset, set the input gain so your speech peaks between −18 and −10 dB, then fine-tune and save your own preset. It runs before the voice changer.</p>
+            <p>Hold <em>Bleep</em> at the top of the window to replace your voice with a tone. <em>Fade out</em> in the mixer fades every playing sound to silence and then stops it. If a USB microphone or headset is unplugged and returns, PulseDeck goes live again by itself while <em>Reconnect when my devices return</em> is on.</p>
+        </div>
     </dialog>
 
     <div id="padMenu" class="menu" role="menu" hidden></div>
@@ -535,7 +579,7 @@
         <select id="recMic"></select>
         <div class="rec-modes" role="radiogroup" aria-label="What to record">
             <label class="check-row"><input type="radio" name="recMode" value="dry" checked><span>Dry microphone</span></label>
-            <label class="check-row"><input type="radio" name="recMode" value="processed"><span>With current voice effect (<span id="recEffectName">Natural</span>)</span></label>
+            <label class="check-row"><input type="radio" name="recMode" value="processed"><span>With mic processing and voice effect (<span id="recEffectName">Natural</span>)</span></label>
         </div>
         <p class="field-help">Recording continues while your live mic is muted. Nothing is broadcast while you record, and the replay buffer keeps running on its own.</p>
         <label class="check-row"><input type="checkbox" id="recMonitor"><span>Monitor in headphones while recording</span></label>

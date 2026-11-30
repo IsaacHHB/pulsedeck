@@ -1,0 +1,134 @@
+{
+    "stages": [
+        {
+            "id": "input", "name": "Input gain", "toggle": "",
+            "help": "Set this first. Speak normally and aim for peaks between −18 and −10 dB on the input meter.",
+            "params": [{"key": "gain", "label": "Gain", "min": -12, "max": 36, "step": 0.5, "default": 0, "unit": "dB"}]
+        },
+        {
+            "id": "hpf", "name": "High-pass filter", "toggle": "hpf",
+            "help": "Removes rumble, desk bumps, and plosive thump below your voice.",
+            "params": [{"key": "hpfFreq", "label": "Cutoff", "min": 40, "max": 300, "step": 5, "default": 80, "unit": "Hz"}]
+        },
+        {
+            "id": "deess", "name": "De-esser", "toggle": "deess",
+            "help": "Softens harsh S and T sounds without dulling the rest of your voice.",
+            "params": [
+                {"key": "deessAmount", "label": "Amount", "min": 0, "max": 100, "step": 1, "default": 40, "unit": "%"},
+                {"key": "deessFreq", "label": "Frequency", "min": 3000, "max": 10000, "step": 100, "default": 6500, "unit": "Hz"}
+            ]
+        },
+        {
+            "id": "gate", "name": "Noise gate", "toggle": "gate",
+            "help": "Lowers the microphone between phrases so keyboards, fans, and room noise drop away.",
+            "params": [
+                {"key": "gateThreshold", "label": "Threshold", "min": -80, "max": -20, "step": 1, "default": -50, "unit": "dB"},
+                {"key": "gateRange", "label": "Reduction", "min": 3, "max": 60, "step": 1, "default": 18, "unit": "dB"},
+                {"key": "gateAttack", "label": "Attack", "min": 1, "max": 50, "step": 1, "default": 3, "unit": "ms"},
+                {"key": "gateHold", "label": "Hold", "min": 0, "max": 1000, "step": 10, "default": 150, "unit": "ms"},
+                {"key": "gateRelease", "label": "Release", "min": 20, "max": 1000, "step": 10, "default": 200, "unit": "ms"}
+            ]
+        },
+        {
+            "id": "comp", "name": "Compressor", "toggle": "comp",
+            "help": "Evens out loud and quiet speech so every word lands at a steady level.",
+            "params": [
+                {"key": "compThreshold", "label": "Threshold", "min": -60, "max": 0, "step": 1, "default": -22, "unit": "dB"},
+                {"key": "compRatio", "label": "Ratio", "min": 1, "max": 20, "step": 0.5, "default": 3, "unit": ":1"},
+                {"key": "compAttack", "label": "Attack", "min": 1, "max": 100, "step": 1, "default": 10, "unit": "ms"},
+                {"key": "compRelease", "label": "Release", "min": 20, "max": 1000, "step": 10, "default": 160, "unit": "ms"},
+                {"key": "compMakeup", "label": "Make-up gain", "min": 0, "max": 24, "step": 0.5, "default": 4, "unit": "dB"}
+            ]
+        },
+        {
+            "id": "eq", "name": "Equalizer", "toggle": "eq",
+            "help": "Three bands: low shelf for body, a movable mid band, and a high shelf for air.",
+            "params": [
+                {"key": "eqLow", "label": "Low", "min": -12, "max": 12, "step": 0.5, "default": 0, "unit": "dB"},
+                {"key": "eqLowFreq", "label": "Low frequency", "min": 60, "max": 400, "step": 5, "default": 120, "unit": "Hz"},
+                {"key": "eqMid", "label": "Mid", "min": -12, "max": 12, "step": 0.5, "default": 0, "unit": "dB"},
+                {"key": "eqMidFreq", "label": "Mid frequency", "min": 200, "max": 6000, "step": 50, "default": 2500, "unit": "Hz"},
+                {"key": "eqHigh", "label": "High", "min": -12, "max": 12, "step": 0.5, "default": 0, "unit": "dB"},
+                {"key": "eqHighFreq", "label": "High frequency", "min": 3000, "max": 14000, "step": 100, "default": 9000, "unit": "Hz"}
+            ]
+        },
+        {
+            "id": "exciter", "name": "Exciter", "toggle": "exciter",
+            "help": "Adds harmonics above the tune frequency for presence and clarity.",
+            "params": [
+                {"key": "exciterAmount", "label": "Amount", "min": 0, "max": 100, "step": 1, "default": 30, "unit": "%"},
+                {"key": "exciterFreq", "label": "Tune", "min": 1500, "max": 8000, "step": 100, "default": 3500, "unit": "Hz"}
+            ]
+        },
+        {
+            "id": "bass", "name": "Bass enhancer", "toggle": "bass",
+            "help": "Adds weight and low harmonics below the tune frequency for a fuller voice.",
+            "params": [
+                {"key": "bassAmount", "label": "Amount", "min": 0, "max": 100, "step": 1, "default": 30, "unit": "%"},
+                {"key": "bassFreq", "label": "Tune", "min": 60, "max": 250, "step": 5, "default": 110, "unit": "Hz"}
+            ]
+        },
+        {
+            "id": "pan", "name": "Pan", "toggle": "",
+            "help": "Places your voice left or right in the stereo mix. Most calls are mono, so leave this centered for chat.",
+            "params": [{"key": "pan", "label": "Position", "min": -100, "max": 100, "step": 1, "default": 0, "unit": ""}]
+        }
+    ],
+    "presets": [
+        {
+            "id": "off", "name": "Off", "description": "Your microphone exactly as it arrives. No processing runs.",
+            "values": {"enabled": false}
+        },
+        {
+            "id": "cleanup", "name": "Clean up", "description": "Removes rumble and quiet room noise without changing your tone.",
+            "values": {"enabled": true, "hpf": true, "hpfFreq": 80, "gate": true, "gateThreshold": -55, "gateRange": 12}
+        },
+        {
+            "id": "podcast", "name": "Podcast studio", "description": "A warm, even voice with gentle compression and a little air.",
+            "values": {
+                "enabled": true, "hpf": true, "hpfFreq": 80, "deess": true, "deessAmount": 35,
+                "gate": true, "gateThreshold": -52, "gateRange": 18,
+                "comp": true, "compThreshold": -24, "compRatio": 3, "compAttack": 10, "compRelease": 160, "compMakeup": 5,
+                "eq": true, "eqLow": 1, "eqLowFreq": 110, "eqMid": 2, "eqMidFreq": 3000, "eqHigh": 2, "eqHighFreq": 9000,
+                "exciter": true, "exciterAmount": 20, "bass": true, "bassAmount": 25
+            }
+        },
+        {
+            "id": "broadcast", "name": "Broadcast", "description": "A big, dense radio voice: firm compression, deep lows, and bright presence.",
+            "values": {
+                "enabled": true, "hpf": true, "hpfFreq": 90, "deess": true, "deessAmount": 45,
+                "gate": true, "gateThreshold": -50, "gateRange": 24,
+                "comp": true, "compThreshold": -28, "compRatio": 4.5, "compAttack": 6, "compRelease": 140, "compMakeup": 8,
+                "eq": true, "eqLow": 2.5, "eqLowFreq": 110, "eqMid": 2.5, "eqMidFreq": 3200, "eqHigh": 3, "eqHighFreq": 10000,
+                "exciter": true, "exciterAmount": 35, "bass": true, "bassAmount": 45
+            }
+        },
+        {
+            "id": "gaming", "name": "Gaming / noisy room", "description": "A firm gate for keyboards and fans, with steady levels for voice chat.",
+            "values": {
+                "enabled": true, "hpf": true, "hpfFreq": 110, "deess": true, "deessAmount": 30,
+                "gate": true, "gateThreshold": -44, "gateRange": 36, "gateAttack": 2, "gateHold": 220, "gateRelease": 180,
+                "comp": true, "compThreshold": -24, "compRatio": 4, "compAttack": 8, "compRelease": 150, "compMakeup": 6,
+                "eq": true, "eqMid": 2, "eqMidFreq": 2800
+            }
+        },
+        {
+            "id": "calls", "name": "Call clarity", "description": "A lean, bright voice that stays clear through meeting and chat compression.",
+            "values": {
+                "enabled": true, "hpf": true, "hpfFreq": 120, "gate": true, "gateThreshold": -52, "gateRange": 15,
+                "comp": true, "compThreshold": -22, "compRatio": 3, "compMakeup": 4,
+                "eq": true, "eqLow": -2, "eqLowFreq": 150, "eqMid": 3, "eqMidFreq": 3000, "eqHigh": 2, "eqHighFreq": 8000
+            }
+        },
+        {
+            "id": "podmic-usb", "name": "RØDE PodMic USB", "description": "A starting point for the PodMic USB and other close-talk dynamic microphones. Turn the microphone's own processing off in RØDE Central so it is not applied twice, then set the input gain.",
+            "values": {
+                "enabled": true, "gain": 6, "hpf": true, "hpfFreq": 80, "deess": true, "deessAmount": 30, "deessFreq": 7000,
+                "gate": true, "gateThreshold": -54, "gateRange": 18,
+                "comp": true, "compThreshold": -24, "compRatio": 3.5, "compAttack": 8, "compRelease": 150, "compMakeup": 5,
+                "eq": true, "eqLow": 1.5, "eqLowFreq": 100, "eqMid": -2.5, "eqMidFreq": 400, "eqHigh": 3, "eqHighFreq": 8000,
+                "exciter": true, "exciterAmount": 25, "bass": true, "bassAmount": 20
+            }
+        }
+    ]
+}
